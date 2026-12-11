@@ -69,9 +69,9 @@ jobs:
           # Upstream sums only the trailing 365 day entries; GitHub's visible
           # calendar total spans its complete week-aligned date range. Replace
           # that caption with the sum of every GraphQL calendar day.
-          pattern = re.compile(r" · [0-9,]+ contributions</text>")
+          pattern = re.compile(r"oldest on the left\s+·\s+[0-9,]+ contributions</text>")
           assert len(pattern.findall(svg)) == 1, "unexpected caption; refusing to publish"
-          svg = pattern.sub(f" · {total:,} contributions</text>", svg)
+          svg = pattern.sub(f"oldest on the left  ·  {total:,} contributions</text>", svg)
           root = ET.fromstring(svg)
           labels = [e.text or "" for e in root.iter("{http://www.w3.org/2000/svg}text")]
           allowed = set(r["name"] for r in public["repos"])
