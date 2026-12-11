@@ -1,0 +1,81 @@
+name: nagare
+on:
+  schedule:
+    - cron: "17 0 * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  draw:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: monex00/nagare
+          ref: 81c2a2fd96852b25bc705c2b39730d096ed27fd3
+          path: nagare-src
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Fetch public repository activity
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PYTHONPATH: ${{ github.workspace }}/nagare-src
+        run: python -m nagare.fetch blue-az -o "$RUNNER_TEMP/snapshot.json" >/dev/null
+      - name: Keep only named public repository commits
+        run: |
+          python - "$RUNNER_TEMP/snapshot.json" "$RUNNER_TEMP/public.json" <<'PY'
+          import collections
+          import json
+          import sys
+          from pathlib import Path
+
+          source, target = map(Path, sys.argv[1:])
+          snapshot = json.loads(source.read_text())
+          public_repos = [r for r in snapshot["repos"] if r.get("name") is not None]
+          days = collections.Counter()
+          for repo in public_repos:
+              for day in repo.get("days", []):
+                  days[day["date"]] += day["count"]
+
+          # Rebuild calendar totals only from explicitly named public repos.
+          # This intentionally excludes calendar-only/private activity.
+          public = {
+              "login": snapshot["login"],
+              "observed_on": snapshot["observed_on"],
+              "days": [{"date": date, "count": count} for date, count in sorted(days.items())],
+              "repos": public_repos,
+          }
+          assert all(r.get("name") is not None for r in public["repos"])
+          assert sum(d["count"] for d in public["days"]) == sum(r["contributions"] for r in public["repos"])
+          target.write_text(json.dumps(public))
+          print(f"Prepared {len(public_repos)} public repositories; {sum(days.values())} public-repo commits")
+          PY
+      - name: Render and verify public-only SVG
+        env:
+          PYTHONPATH: ${{ github.workspace }}/nagare-src
+        run: |
+          python -m nagare "$RUNNER_TEMP/public.json" -o nagare/nagare.svg --theme auto
+          python - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          p = Path("nagare/nagare.svg")
+          svg = p.read_text()
+          # The upstream renderer calls this total contributions; these inputs
+          # are strictly repo-attributed commits, so label them accurately.
+          old = " contributions</text>"
+          assert svg.count(old) == 1, "unexpected caption; refusing to publish"
+          svg = svg.replace(old, " public commits</text>")
+          assert "private work" not in svg.lower(), "private activity label present"
+          ET.fromstring(svg)
+          p.write_text(svg)
+          PY
+      - name: Commit updated graphic
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add nagare/nagare.svg
+          git diff --cached --quiet || git commit -m "Redraw public Nagare profile graphic"
+          git push
