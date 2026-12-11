@@ -23,10 +23,9 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           PYTHONPATH: ${{ github.workspace }}/nagare-src
         run: python -m nagare.fetch blue-az -o "$RUNNER_TEMP/snapshot.json" >/dev/null
-      - name: Keep only named public repository commits
+      - name: Preserve calendar total; omit private repository names
         run: |
           python - "$RUNNER_TEMP/snapshot.json" "$RUNNER_TEMP/public.json" <<'PY'
-          import collections
           import json
           import sys
           from pathlib import Path
@@ -34,41 +33,51 @@ jobs:
           source, target = map(Path, sys.argv[1:])
           snapshot = json.loads(source.read_text())
           public_repos = [r for r in snapshot["repos"] if r.get("name") is not None]
-          days = collections.Counter()
-          for repo in public_repos:
-              for day in repo.get("days", []):
-                  days[day["date"]] += day["count"]
+          calendar_total = sum(day["count"] for day in snapshot["days"])
 
-          # Rebuild calendar totals only from explicitly named public repos.
-          # This intentionally excludes calendar-only/private activity.
+          # Preserve GitHub's full calendar, including anonymous restricted
+          # contributions; discard any private repo records/names. The chart's
+          # named currents remain public-repository-only, with private work
+          # in the anonymous outer current.
           public = {
               "login": snapshot["login"],
               "observed_on": snapshot["observed_on"],
-              "days": [{"date": date, "count": count} for date, count in sorted(days.items())],
+              "days": snapshot["days"],
               "repos": public_repos,
+              "private_contributions": snapshot.get("private_contributions", 0),
+              "calendar_total": calendar_total,
           }
           assert all(r.get("name") is not None for r in public["repos"])
-          assert sum(d["count"] for d in public["days"]) == sum(r["contributions"] for r in public["repos"])
           target.write_text(json.dumps(public))
-          print(f"Prepared {len(public_repos)} public repositories; {sum(days.values())} public-repo commits")
+          print(f"Prepared {len(public_repos)} public repositories; calendar total {calendar_total}")
           PY
-      - name: Render and verify public-only SVG
+      - name: Render and verify public-safe SVG
         env:
           PYTHONPATH: ${{ github.workspace }}/nagare-src
         run: |
           python -m nagare "$RUNNER_TEMP/public.json" -o nagare/nagare.svg --theme auto
           python - <<'PY'
           from pathlib import Path
+          import json
+          import os
+          import re
           import xml.etree.ElementTree as ET
+          public = json.loads((Path(os.environ["RUNNER_TEMP"]) / "public.json").read_text())
+          total = public["calendar_total"]
           p = Path("nagare/nagare.svg")
           svg = p.read_text()
-          # The upstream renderer calls this total contributions; these inputs
-          # are strictly repo-attributed commits, so label them accurately.
-          old = " contributions</text>"
-          assert svg.count(old) == 1, "unexpected caption; refusing to publish"
-          svg = svg.replace(old, " public commits</text>")
-          assert "private work" not in svg.lower(), "private activity label present"
-          ET.fromstring(svg)
+          # Upstream sums only the trailing 365 day entries; GitHub's visible
+          # calendar total spans its complete week-aligned date range. Replace
+          # that caption with the sum of every GraphQL calendar day.
+          pattern = re.compile(r" · [0-9,]+ contributions</text>")
+          assert len(pattern.findall(svg)) == 1, "unexpected caption; refusing to publish"
+          svg = pattern.sub(f" · {total:,} contributions</text>", svg)
+          root = ET.fromstring(svg)
+          labels = [e.text or "" for e in root.iter("{http://www.w3.org/2000/svg}text")]
+          allowed = set(r["name"] for r in public["repos"])
+          allowed.update({"private work", "other activity", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"})
+          allowed.add(f"{public['login']}  ·  a year of work as a river, oldest on the left  ·  {total:,} contributions")
+          assert set(labels) <= allowed, "unexpected label (possible private repo name)"
           p.write_text(svg)
           PY
       - name: Commit updated graphic
